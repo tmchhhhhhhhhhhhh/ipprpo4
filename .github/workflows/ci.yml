@@ -106,7 +106,7 @@ jobs:
     env:
       IMAGE: task-manager-cicd:ci
       CONTAINER: task-manager-ci
-      APP_PORT: 8080
+      APP_PORT: 9090
     steps:
       - name: Checkout source
         uses: actions/checkout@v7
