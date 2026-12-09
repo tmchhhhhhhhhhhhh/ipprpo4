@@ -1,8 +1,5 @@
 name: Java Application CI
 
-# --------------------------------------------------
-# События, запускающие Workflow
-# --------------------------------------------------
 on:
   push:
     branches:
@@ -19,23 +16,14 @@ on:
         type: boolean
         default: false
 
-# --------------------------------------------------
-# Минимальные права Workflow
-# --------------------------------------------------
 permissions:
   contents: read
 
-# --------------------------------------------------
-# Управление параллельными запусками
-# --------------------------------------------------
 concurrency:
   group: java-ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  # ==================================================
-  # Основное задание: сборка и тестирование
-  # ==================================================
   verify:
     name: Build, unit and integration tests
     runs-on: windows-latest
@@ -109,15 +97,9 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # ==================================================
-  # Индивидуальное задание (вариант 11):
-  # Docker Job с проверкой готовности приложения
-  # ==================================================
   docker-build-smoke-test:
     name: Build Docker image and check readiness
-    # Только ручной запуск с run_docker = true.
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_docker }}
-    # Запускается только после успешного основного Job.
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -129,8 +111,6 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v7
 
-      # JAR уже собран и проверен тестами в Job verify:
-      # берём именно его, а не собираем заново.
       - name: Download JAR built by verify
         uses: actions/download-artifact@v7
         with:
@@ -157,7 +137,6 @@ jobs:
           WAIT_SECONDS: '60'
         run: bash scripts/docker-smoke-test.sh
 
-      # Журнал контейнера сохраняется всегда: он нужен при ошибке запуска.
       - name: Save container log
         if: always()
         run: docker logs "$CONTAINER" > docker-container.log 2>&1 || true
