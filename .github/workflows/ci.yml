@@ -1,0 +1,176 @@
+name: Java Application CI
+
+# --------------------------------------------------
+# События, запускающие Workflow
+# --------------------------------------------------
+on:
+  push:
+    branches:
+      - main
+      - "feature/**"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      run_docker:
+        description: 'Run optional Docker build and smoke test'
+        required: true
+        type: boolean
+        default: false
+
+# --------------------------------------------------
+# Минимальные права Workflow
+# --------------------------------------------------
+permissions:
+  contents: read
+
+# --------------------------------------------------
+# Управление параллельными запусками
+# --------------------------------------------------
+concurrency:
+  group: java-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ==================================================
+  # Основное задание: сборка и тестирование
+  # ==================================================
+  verify:
+    name: Build, unit and integration tests
+    runs-on: windows-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Show toolchain
+        shell: pwsh
+        run: |
+          java -version
+          mvn -version
+          git --version
+
+      - name: Build and verify
+        shell: pwsh
+        run: mvn -B -ntp clean verify
+
+      - name: Generate Surefire HTML report
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path 'target/surefire-reports') {
+            mvn -B -ntp surefire-report:report-only
+            if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+            }
+          } else {
+            Write-Host 'Surefire reports are absent.'
+          }
+
+      - name: Generate JaCoCo HTML report
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path 'target/jacoco.exec') {
+            mvn -B -ntp jacoco:report
+            if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+            }
+          } else {
+            Write-Host 'JaCoCo execution data is absent.'
+          }
+
+      - name: Upload test and coverage reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-windows
+          path: |
+            target/surefire-reports/**
+            target/failsafe-reports/**
+            target/site/surefire-report.html
+            target/site/jacoco/**
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload executable JAR
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: task-manager-jar
+          path: target/task-manager-cicd-1.0.0.jar
+          if-no-files-found: error
+          retention-days: 7
+
+  # ==================================================
+  # Индивидуальное задание (вариант 11):
+  # Docker Job с проверкой готовности приложения
+  # ==================================================
+  docker-build-smoke-test:
+    name: Build Docker image and check readiness
+    # Только ручной запуск с run_docker = true.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_docker }}
+    # Запускается только после успешного основного Job.
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      IMAGE: task-manager-cicd:ci
+      CONTAINER: task-manager-ci
+      APP_PORT: 8080
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+
+      # JAR уже собран и проверен тестами в Job verify:
+      # берём именно его, а не собираем заново.
+      - name: Download JAR built by verify
+        uses: actions/download-artifact@v7
+        with:
+          name: task-manager-jar
+          path: target
+
+      - name: Show downloaded JAR
+        run: ls -l target
+
+      - name: Build Docker image
+        run: docker build -t "$IMAGE" .
+
+      - name: Start container
+        run: |
+          docker run -d --name "$CONTAINER" \
+            -p "$APP_PORT:$APP_PORT" \
+            -e SERVER_PORT="$APP_PORT" \
+            "$IMAGE"
+          docker ps --filter "name=$CONTAINER"
+
+      - name: Wait for readiness and run smoke test
+        env:
+          BASE_URL: http://localhost:8080
+          WAIT_SECONDS: '60'
+        run: bash scripts/docker-smoke-test.sh
+
+      # Журнал контейнера сохраняется всегда: он нужен при ошибке запуска.
+      - name: Save container log
+        if: always()
+        run: docker logs "$CONTAINER" > docker-container.log 2>&1 || true
+
+      - name: Upload container log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: docker-container-log
+          path: docker-container.log
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Stop and remove container
+        if: always()
+        run: docker rm -f "$CONTAINER" || true
